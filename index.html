@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>二重振子 カオス運動 軌跡 Canvasシミュレーター</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #05050f; color: #d0d0e8; }
+  canvas { display: block; border: 1px solid #222; border-radius: 4px; background: #05050f; }
+  input[type=range] {
+    -webkit-appearance: none; height: 4px; border-radius: 2px;
+    background: #222; outline: none; cursor: pointer; width: 100%;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
+    background: #9988ff; border: 2px solid #ccbbff;
+  }
+  .ctrl-label { font-size: 0.75rem; color: #9988cc; }
+  .ctrl-val { font-size: 0.75rem; color: #ccbbff; font-family: monospace; }
+  .btn { padding: 6px 14px; border-radius: 6px; font-size: 0.8rem; font-weight: bold; cursor: pointer; border: 1px solid; }
+  .btn-restart { background: #1a1a3a; border-color: #5544aa; color: #9988ff; }
+  .btn-restart:hover { background: #2a2a4a; }
+  .btn-clear { background: #1a1a2a; border-color: #333; color: #888; }
+  .btn-clear:hover { background: #222; }
+  label { font-size: 0.75rem; color: #aaa; }
+  .toggle-wrap { display: flex; align-items: center; gap: 6px; }
+  input[type=checkbox] { accent-color: #9988ff; }
+</style>
+</head>
+<body class="min-h-screen flex flex-col items-center p-4">
+<h1 class="text-2xl font-bold mb-1 text-purple-300">🌀 二重振子カオスシミュレーター</h1>
+<p class="text-gray-500 text-sm mb-4">ルンゲクッタ4次法による数値積分</p>
+
+<div class="flex flex-col lg:flex-row gap-4 items-start w-full max-w-4xl">
+  <canvas id="canvas" width="600" height="500" style="max-width:min(600px,100vw - 32px);height:auto" aria-label="二重振子シミュレーション Canvas"></canvas>
+
+  <div class="flex flex-col gap-3 flex-1 min-w-52">
+    <!-- Parameters -->
+    <div class="bg-gray-950 rounded-lg p-3 space-y-2">
+      <div class="text-purple-400 text-sm font-bold mb-2">パラメータ</div>
+      <div class="ctrl-label flex justify-between">腕L1 <span class="ctrl-val" id="l1Val">1.00</span></div>
+      <input type="range" id="l1" min="0.5" max="1.5" value="1.0" step="0.05" aria-label="腕の長さL1">
+      <div class="ctrl-label flex justify-between">腕L2 <span class="ctrl-val" id="l2Val">1.00</span></div>
+      <input type="range" id="l2" min="0.5" max="1.5" value="1.0" step="0.05" aria-label="腕の長さL2">
+      <div class="ctrl-label flex justify-between">質量m1 <span class="ctrl-val" id="m1Val">1.00</span></div>
+      <input type="range" id="m1" min="0.5" max="2.0" value="1.0" step="0.1" aria-label="質量m1">
+      <div class="ctrl-label flex justify-between">質量m2 <span class="ctrl-val" id="m2Val">1.00</span></div>
+      <input type="range" id="m2" min="0.5" max="2.0" value="1.0" step="0.1" aria-label="質量m2">
+      <div class="ctrl-label flex justify-between">初期角θ1 (°) <span class="ctrl-val" id="t1Val">120</span></div>
+      <input type="range" id="theta1" min="-180" max="180" value="120" step="1" aria-label="初期角θ1">
+      <div class="ctrl-label flex justify-between">初期角θ2 (°) <span class="ctrl-val" id="t2Val">-30</span></div>
+      <input type="range" id="theta2" min="-180" max="180" value="-30" step="1" aria-label="初期角θ2">
+    </div>
+
+    <div class="toggle-wrap">
+      <input type="checkbox" id="compareMode" aria-label="比較モード">
+      <label for="compareMode">比較モード（θ1±0.001の2振子）</label>
+    </div>
+
+    <div class="flex gap-2 flex-wrap">
+      <button class="btn btn-restart" id="restartBtn" aria-label="シミュレーション再開始">↺ 再開始</button>
+      <button class="btn btn-clear" id="clearTrailBtn" aria-label="軌跡クリア">軌跡クリア</button>
+    </div>
+
+    <div class="bg-gray-950 rounded-lg p-3 text-xs text-gray-500 leading-relaxed">
+      <p>二重振子は古典的カオス系。</p>
+      <p class="mt-1">比較モードで初期角わずか0.001°の違いがどれほど急速に離散するか（初期値鋭敏性）を観察できます。</p>
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const W = 600, H = 500;
+const g = 9.8;
+const CX = W / 2, CY = H / 3;
+const SCALE = 100;
+
+let L1, L2, M1, M2, TH1, TH2;
+let state1, state2;
+let trail1 = [], trail2 = [];
+let compareMode = false;
+let trailMaxLen = 2000;
+let hue1 = 0, hue2 = 180;
+let running = true;
+
+function readParams() {
+  L1 = parseFloat(document.getElementById('l1').value);
+  L2 = parseFloat(document.getElementById('l2').value);
+  M1 = parseFloat(document.getElementById('m1').value);
+  M2 = parseFloat(document.getElementById('m2').value);
+  TH1 = parseFloat(document.getElementById('theta1').value) * Math.PI / 180;
+  TH2 = parseFloat(document.getElementById('theta2').value) * Math.PI / 180;
+}
+
+// State: [theta1, theta2, omega1, omega2]
+function deriv([t1, t2, w1, w2]) {
+  const d = t1 - t2;
+  const cosD = Math.cos(d), sinD = Math.sin(d);
+  const denom1 = (2*M1 + M2 - M2*Math.cos(2*d));
+  const denom2 = denom1; // simplified
+
+  const a1 = (-g*(2*M1+M2)*Math.sin(t1) - M2*g*Math.sin(t1-2*t2) - 2*sinD*M2*(w2*w2*L2+w1*w1*L1*cosD)) /
+              (L1 * denom1);
+  const a2 = (2*sinD*(w1*w1*L1*(M1+M2) + g*(M1+M2)*Math.cos(t1) + w2*w2*L2*M2*cosD)) /
+              (L2 * denom2);
+
+  return [w1, w2, a1, a2];
+}
+
+function rk4(state, dt) {
+  const k1 = deriv(state);
+  const k2 = deriv(state.map((v,i) => v + k1[i]*dt/2));
+  const k3 = deriv(state.map((v,i) => v + k2[i]*dt/2));
+  const k4 = deriv(state.map((v,i) => v + k3[i]*dt));
+  return state.map((v,i) => v + (k1[i]+2*k2[i]+2*k3[i]+k4[i])*dt/6);
+}
+
+function getPos2(state) {
+  const x1 = CX + L1 * SCALE * Math.sin(state[0]);
+  const y1 = CY + L1 * SCALE * Math.cos(state[0]);
+  const x2 = x1 + L2 * SCALE * Math.sin(state[1]);
+  const y2 = y1 + L2 * SCALE * Math.cos(state[1]);
+  return { x1, y1, x2, y2 };
+}
+
+function restart() {
+  readParams();
+  state1 = [TH1, TH2, 0, 0];
+  state2 = [TH1 + 0.001, TH2, 0, 0];
+  trail1 = [];
+  trail2 = [];
+  hue1 = 0;
+  hue2 = 200;
+}
+
+function drawPendulum(state, color, trailArr, hueStart, secondary) {
+  const p = getPos2(state);
+
+  // Draw trail
+  if (trailArr.length > 1) {
+    for (let i = 1; i < trailArr.length; i++) {
+      const t = i / trailArr.length;
+      const alpha = t * 0.8;
+      const hue = (hueStart + t * 60) % 360;
+      ctx.beginPath();
+      ctx.moveTo(trailArr[i-1].x, trailArr[i-1].y);
+      ctx.lineTo(trailArr[i].x, trailArr[i].y);
+      ctx.strokeStyle = `hsla(${hue},80%,60%,${alpha})`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  }
+
+  // Arms
+  ctx.beginPath();
+  ctx.moveTo(CX, CY);
+  ctx.lineTo(p.x1, p.y1);
+  ctx.lineTo(p.x2, p.y2);
+  ctx.strokeStyle = secondary ? 'rgba(255,100,100,0.6)' : 'rgba(200,200,255,0.8)';
+  ctx.lineWidth = secondary ? 1.5 : 2;
+  ctx.stroke();
+
+  // Joints
+  ctx.beginPath();
+  ctx.arc(p.x1, p.y1, 5, 0, Math.PI*2);
+  ctx.fillStyle = secondary ? 'rgba(255,150,150,0.8)' : '#aaaaff';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(p.x2, p.y2, 7, 0, Math.PI*2);
+  ctx.fillStyle = secondary ? '#ff6666' : '#ddddff';
+  ctx.fill();
+}
+
+let frameCount = 0;
+function loop() {
+  const DT = 0.03;
+  const stepsPerFrame = 2;
+
+  for (let s = 0; s < stepsPerFrame; s++) {
+    state1 = rk4(state1, DT);
+    if (compareMode) state2 = rk4(state2, DT);
+
+    const p1 = getPos2(state1);
+    trail1.push({ x: p1.x2, y: p1.y2 });
+    if (trail1.length > trailMaxLen) trail1.shift();
+
+    if (compareMode) {
+      const p2 = getPos2(state2);
+      trail2.push({ x: p2.x2, y: p2.y2 });
+      if (trail2.length > trailMaxLen) trail2.shift();
+    }
+  }
+
+  // Clear with fade
+  ctx.fillStyle = 'rgba(5,5,15,0.3)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Pivot
+  ctx.beginPath();
+  ctx.arc(CX, CY, 5, 0, Math.PI*2);
+  ctx.fillStyle = '#888';
+  ctx.fill();
+
+  drawPendulum(state1, '#aaaaff', trail1, 220, false);
+  if (compareMode) {
+    drawPendulum(state2, '#ffaaaa', trail2, 0, true);
+
+    // Distance indicator
+    const p1 = getPos2(state1);
+    const p2 = getPos2(state2);
+    const dist = Math.sqrt((p1.x2-p2.x2)**2 + (p1.y2-p2.y2)**2);
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.font = '12px monospace';
+    ctx.fillText('分離距離: ' + dist.toFixed(1) + 'px', 10, 20);
+  }
+
+  hue1 = (hue1 + 0.5) % 360;
+
+  requestAnimationFrame(loop);
+}
+
+// Bind sliders
+function bindSlider(id, valId, decim) {
+  const el = document.getElementById(id);
+  const valEl = document.getElementById(valId);
+  if (!valEl) return;
+  el.addEventListener('input', () => {
+    valEl.textContent = parseFloat(el.value).toFixed(decim);
+  });
+}
+bindSlider('l1','l1Val',2);
+bindSlider('l2','l2Val',2);
+bindSlider('m1','m1Val',2);
+bindSlider('m2','m2Val',2);
+bindSlider('theta1','t1Val',0);
+bindSlider('theta2','t2Val',0);
+
+document.getElementById('restartBtn').addEventListener('click', restart);
+document.getElementById('clearTrailBtn').addEventListener('click', () => { trail1=[]; trail2=[]; });
+document.getElementById('compareMode').addEventListener('change', function() {
+  compareMode = this.checked;
+  trail2 = [];
+  state2 = [state1[0] + 0.001, state1[1], state1[2], state1[3]];
+});
+
+restart();
+loop();
+</script>
+</body>
+</html>
